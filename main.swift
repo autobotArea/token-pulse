@@ -2,10 +2,21 @@ import Cocoa
 import WebKit
 
 let app=NSApplication.shared
-let prefs=UserDefaults.standard
 let resources=Bundle.main.resourceURL!
+#if PULSE_TEST
+let prefs=UserDefaults(suiteName:"TokenPulseTests-"+UUID().uuidString)!
+let base=URL(fileURLWithPath:ProcessInfo.processInfo.environment["HOME"]!).appendingPathComponent("Library/Application Support/Token Pulse")
+#else
+let prefs=UserDefaults.standard
 let base=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Token Pulse")
+#endif
 let diagnostics=CommandLine.arguments.contains("--check-layout")
+// A one-time, anonymous readiness receipt requested by the local installer.
+let startupID:UUID? = {
+    let args=CommandLine.arguments
+    guard let i=args.firstIndex(of:"--verify-startup"),args.indices.contains(i+1) else{return nil}
+    return UUID(uuidString:args[i+1])
+}()
 func trace(_ value:String){if diagnostics {print(value);fflush(stdout)}}
 
 class Panel:NSPanel {
@@ -43,13 +54,20 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
     let detail=NSWindow(contentRect:NSRect(x:0,y:0,width:1040,height:710),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
     var views=[WKWebView](),ready=Set<Int>(),config=[String:Any]()
     let proc=Process(),input=Pipe(),output=Pipe()
+    private var startedAt=Date.distantPast
+    private var reportedReady=false
+    private var configError=false
+    private var lastCheck=0
+    private var pageStatus="waiting"
     var busy=false,previous=Data(),lastSent=Date.distantPast
     var pids=Set<pid_t>()
     var pendingTab:Int?
     init(_ h:Host){
         host=h;geometry=Geometry(h)
         super.init()
+        #if !PULSE_TEST
         if host == .agy {paneReader=PaneReader()}
+        #endif
         if let d=prefs.data(forKey:key),let g=try? JSONDecoder().decode(Geometry.self,from:d){geometry=g}
         else if let d=prefs.data(forKey:"dock2."+name),var g=try? JSONDecoder().decode(Geometry.self,from:d){
             g.upgradeLegacyDefaults(h)
@@ -57,7 +75,12 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
             persist()
         }
         let source=FileManager.default.fileExists(atPath:store.path) ? store : base.appendingPathComponent("preferences.json")
-        if let d=try? Data(contentsOf:source),let c=try? JSONSerialization.jsonObject(with:d) as? [String:Any]{config=filtered(c)}
+        if FileManager.default.fileExists(atPath:source.path) {
+            if let d=try? Data(contentsOf:source),let c=try? JSONSerialization.jsonObject(with:d) as? [String:Any],
+               c["history"]==nil || c["history"] is [[String:Any]] {
+                config=filtered(c)
+            } else {configError=true}
+        }
         panel.title="Token Pulse · "+name
         panel.level = .normal
         panel.isOpaque=false;panel.backgroundColor = .clear;panel.hasShadow=false;panel.hidesOnDeactivate=false
@@ -129,6 +152,7 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
     func stop(){input.fileHandleForWriting.closeFile();if proc.isRunning{proc.terminate()}}
     func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){decisionHandler(navigationAction.request.url?.absoluteString=="about:blank" ? .allow:.cancel)}
     func save(_ c:[String:Any]){
+        guard !configError else{showError("配置无法读取，已保护原文件");return}
         do{
             let clean=filtered(c)
             try FileManager.default.createDirectory(at:base,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
@@ -150,6 +174,12 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
                 save(c)
                 refresh()
             }
+        case "claim":
+            if host == .agy,let row=msg["v"] as? [String:Any],let profile=activeProfile,
+               row["profile"] as? String==profile {
+                pendingManual=["claim":row,"profile":profile]
+                refresh()
+            } else {showError("账号已变更，请重新确认")}
         case "snapshot":if let row=msg["v"] as? [String:Any]{saveSnapshot(row)}
         case "authorize":
             guard host == .agy,config["autoQuota"] as? Bool==true else{return}
@@ -160,9 +190,20 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
         default:break
         }
     }
-    func notifyError(){for i in ready{views[i].evaluateJavaScript("alertLocal('采集失败，请检查本地日志或 Python 3')")}}
+    func showError(_ message:String){
+        for i in ready{views[i].evaluateJavaScript("alertLocal('\(message)')")}
+    }
+    func notifyError(){
+        activeProfile=nil
+        pendingManual=nil
+        previous=Data(#"{"failed":true}"#.utf8)
+        send()
+    }
     func send(){
         var visible=config
+        visible["checked"]=lastCheck
+        visible["configError"]=configError
+        visible["pageStatus"]=pageStatus
         if host == .agy {
             visible["permission"]=permission
             let history=config["history"] as? [[String:Any]] ?? []
@@ -172,9 +213,20 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
         for i in ready where i==0 || detail.isVisible {
             var js="receive("+String(decoding:previous,as:UTF8.self)+","+String(decoding:cfg,as:UTF8.self)+");"
             if i==1,let tab=pendingTab{js+="go(\(tab));";pendingTab=nil}
-            if diagnostics{js+="[D.platform,S.length,document.querySelectorAll('header select').length,document.querySelectorAll('.rings svg').length]"}
+            let receipt=(i==0 && !reportedReady && !configError) ? startupID:nil
+            if receipt != nil {
+                js+=";Boolean(D && !D.failed && D.platform===bound && C.checked>0 && document.querySelector('main button'))"
+            } else if diagnostics{js+="[D.platform,S.length,document.querySelectorAll('header select').length,document.querySelectorAll('.rings svg').length]"}
             views[i].evaluateJavaScript(js){v,e in
                 if e != nil {trace(self.name+" JS error")}
+                else if let id=receipt,v as? Bool==true {
+                    let file=base.appendingPathComponent("ready-"+id.uuidString+"-"+self.name)
+                    do {
+                        try FileManager.default.createDirectory(at:base,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+                        try Data("ready".utf8).write(to:file,options:.atomic)
+                        self.reportedReady=true
+                    } catch {trace("startup check failed")}
+                }
                 else if diagnostics {trace(self.name+" view \(i) \(v ?? 0)")}
             }
         }
@@ -183,15 +235,24 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
     private var activeProfile:String?
     private var permission=false
     private var forceSend=false
-    private struct Identity:Decodable { let profile:String? }
-    private func applyQuota(_ result:Data, _ sample:QuotaSample?, _ manual:[String:Any]?) {
+    private struct ScanStatus:Decodable { let profile:String?;let platform:String }
+    private func applyQuota(_ check:ScanStatus, _ sample:QuotaSample?, _ manual:[String:Any]?) {
         guard host == .agy else{return}
         let previousProfile=activeProfile
-        activeProfile=(try? JSONDecoder().decode(Identity.self,from:result))?.profile
-        guard let profile=activeProfile,profile==previousProfile else{return}
+        activeProfile=check.profile
+        guard let profile=activeProfile,profile==previousProfile else{
+            if manual != nil {showError("账号已变更，未写入快照")}
+            return
+        }
         var history=config["history"] as? [[String:Any]] ?? []
         if let row=manual,row["profile"] as? String==profile {
-            history.append(row)
+            if let claim=row["claim"] as? [String:Any] {
+                guard let migrated=QuotaHistory.claiming(claim,in:history,profile:profile,now:Int(Date().timeIntervalSince1970)) else{
+                    showError("旧快照已变化或已过期，请重新核对")
+                    return
+                }
+                history=migrated
+            } else {history.append(row)}
         } else if config["autoQuota"] as? Bool==true,let reading=sample,
                   let row=reading.record(profile:profile,previous:history.last(where:{$0["profile"] as? String==profile})) {
             history.append(row)
@@ -210,8 +271,13 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
         refresh()
     }
     func refresh(){
-        if busy{return};guard proc.isRunning else{notifyError();return}
+        guard proc.isRunning else{notifyError();return}
+        if busy {
+            if Date().timeIntervalSince(startedAt)>30 {notifyError()}
+            return
+        }
         busy=true
+        startedAt=Date()
         let manual=pendingManual
         pendingManual=nil
         let automatic=host == .agy && config["autoQuota"] as? Bool==true
@@ -227,11 +293,15 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
             let result=d
             DispatchQueue.main.async{
                 self.busy=false
-                if result.isEmpty{self.notifyError();return}
-                let changed=self.previous != result
+                guard !result.isEmpty,let check=try? JSONDecoder().decode(ScanStatus.self,from:result),
+                      check.platform==self.name else{self.notifyError();return}
+                self.lastCheck=Int(Date().timeIntervalSince1970)
+                let status=probe==nil ? "waiting":(sample==nil ? "unavailable":"read")
+                let changed=self.previous != result || status != self.pageStatus
+                self.pageStatus=status
                 self.previous=result
-                self.applyQuota(result,sample,manual)
-                if changed || self.forceSend || Date().timeIntervalSince(self.lastSent)>60 {
+                self.applyQuota(check,sample,manual)
+                if changed || self.forceSend || Date().timeIntervalSince(self.lastSent)>25 {
                     self.send();self.lastSent=Date();self.forceSend=false
                 }
                 if self.pendingManual != nil {self.refresh()}

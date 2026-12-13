@@ -13,11 +13,35 @@ func testWindow(_ x:Int)->NSWindow{
     w.orderFrontRegardless()
     return w
 }
+let marker=base.deletingLastPathComponent().appendingPathComponent("Antigravity/app_storage.json")
+try FileManager.default.createDirectory(at:marker.deletingLastPathComponent(),withIntermediateDirectories:true)
+try FileManager.default.createDirectory(at:base,withIntermediateDirectories:true)
+func account(_ alias:String){
+    try! JSONSerialization.data(withJSONObject:["agy.onboarding.lastLoginUsername":alias+"@local"]).write(to:marker,options:.atomic)
+}
+account("first")
+let savedAt=Int(Date().timeIntervalSince1970)-60
+let legacyData=try JSONSerialization.data(withJSONObject:["history":[["t":savedAt,"v":[37,45,77,85],"reset":[NSNull(),NSNull()]]]])
+let original=base.appendingPathComponent("preferences.json")
+try legacyData.write(to:original)
+func evaluate(_ w:Widget,_ js:String)->Bool {
+    var ok=false,done=false
+    w.views[0].evaluateJavaScript(js){v,_ in ok=(v as? Bool)==true;done=true}
+    for _ in 0..<40 {if done{break};tick(0.05)}
+    return ok
+}
+func eventually(_ w:Widget,_ js:String)->Bool {
+    for _ in 0..<30 {
+        if evaluate(w,js){return true}
+        tick(0.1)
+    }
+    return false
+}
 let left=Widget(.agy),right=Widget(.codex)
 left.paneReader=nil
 left.pids=[10001];right.pids=[10002]
 left.geometry=Geometry(.agy);right.geometry=Geometry(.codex)
-left.config=[:];right.config=[:]
+
 tick(1.9)
 let a=testWindow(40),b=testWindow(605)
 let panels:Set<Int>=[left.panel.windowNumber,right.panel.windowNumber]
@@ -70,4 +94,22 @@ left.togglePane();cycle()
 check(left.panel.frame.height==84 && left.panel.frame.minY-a.frame.minY==16,"restore without layout loss")
 a.orderOut(nil);cycle();cycle()
 check(!left.panel.isVisible && !right.panel.isVisible,"no orphan windows")
+check(eventually(left,"!!D.profile && !C.autoQuota && !C.permission && balances().length===0 && quotaLabel().includes('确认归属')"),"old settings detected without granting permission")
+check(evaluate(left,"window.before=D.profile;claimLegacy(0);true"),"native claim action")
+check(eventually(left,"balances()[0]===37 && historyForProfile()[0].t===\(savedAt) && !legacyRows().length"),"claim preserves age")
+check((try? Data(contentsOf:original))==legacyData,"original settings preserved")
+account("second");left.refresh()
+check(eventually(left,"D.profile && D.profile!==window.before && C.history.length===0 && !balances().length"),"no cross-account quota")
+check(evaluate(left,"host('claim',{profile:window.before,t:\(savedAt),v:[37,45,77,85]});true"),"stale profile request")
+tick(0.25)
+check(evaluate(left,"balances().length===0"),"rejected cross-account claim")
+check(evaluate(left,"host('snapshot',{profile:D.profile,v:[83,46,15,51],reset:[null,null]});true"),"manual update")
+check(eventually(left,"balances()[0]===83 && historyForProfile().length===1"),"native manual bridge")
+account("first");left.refresh()
+check(eventually(left,"D.profile===window.before && balances()[0]===37 && C.history.length===1"),"switch back")
 left.stop();right.stop()
+let restarted=Widget(.agy)
+check(eventually(restarted,"balances()[0]===37 && historyForProfile().length===1 && C.checked>0"),"restart, read stored snapshot")
+restarted.stop();tick(0.4)
+restarted.refresh()
+check(eventually(restarted,"D.failed && balances().length===0"),"dead collector hides quota")

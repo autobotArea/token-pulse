@@ -57,6 +57,20 @@ with sync_playwright() as p:
      pg.evaluate("()=>receive({...D,profile:null},{history:[{t:now(),v:[11,12,13,14]}]})")
      assert pg.locator('#snapshot').count()==0 and pg.locator('summary').count()==1
      assert pg.evaluate('balances().length')==0
+     pg.evaluate("p=>receive({...D,profile:p},C)",d['profile'])
+     assert pg.get_by_role('button',name='确认属于当前账号',exact=True).is_visible()
+     assert pg.evaluate("balances().length===0 && quotaLabel().includes('确认归属')")
+     pg.evaluate("window.webkit={messageHandlers:{host:{postMessage:m=>window.sent=m}}}")
+     pg.get_by_role('button',name='确认属于当前账号',exact=True).click()
+     assert pg.evaluate("sent.a==='claim' && sent.v.profile===D.profile && sent.v.t===C.history[0].t")
+     pg.evaluate("()=>receive(D,{history:[{t:now()-604801,v:[1,1,1,1]}]})")
+     assert not pg.get_by_role('button',name='确认属于当前账号',exact=True).count() and '已过期' in pg.evaluate("quotaLabel()")
+     pg.evaluate("()=>receive({...D,source:'missing'},{autoQuota:true,permission:false})")
+     assert '待授权' in pg.evaluate("quotaLabel()") and '不可读' in pg.locator('.statusline').inner_text()
+     pg.evaluate("()=>receive({failed:true},C)")
+     assert '采集异常' in pg.evaluate("quotaLabel()")
+     pg.evaluate('([a,b])=>receive(a,b)',[d,c])
+     assert not pg.evaluate("!!D.failed")
      print('quota page switch, form discard, permission, expiry, legacy PASS')
    cod=scan('Codex')
   for data,width,height in [(d,148,26),(d,220,380),(cod,302,440),(d,210,370),(cod,210,370),(d,154,34),(cod,154,34),(d,220,84),(cod,222,84),(cod,1020,710)]:

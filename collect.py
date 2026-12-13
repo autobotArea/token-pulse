@@ -115,6 +115,8 @@ def parse(path,codex):
 def scan(platform):
     codex=platform=='Codex'
     md={} if codex else metadata()
+    directory=home/'.codex/sessions' if codex else root/'brain'
+    available=directory.is_dir() and os.access(directory,os.R_OK|os.X_OK)
     paths=(home/'.codex/sessions').rglob('*.jsonl') if codex else (root/'brain').glob('*/.system_generated/logs/transcript.jsonl')
     out=[]; errors=0; quota=None;live=set(); ids=set()
     for path in paths:
@@ -135,7 +137,7 @@ def scan(platform):
         if path not in live:del cache[path]
     profile,since=quota_context(platform)
     quota=current_limits(quota,profile,since) if codex else None
-    return dict(profile=profile,s=sorted(out,key=lambda a:a['rows'][-1][0],reverse=True),errors=errors,q=quota,platform=platform)
+    return dict(source="missing" if not available else ("ready" if out else "empty"),profile=profile,s=sorted(out,key=lambda a:a['rows'][-1][0],reverse=True),errors=errors,q=quota,platform=platform)
 if __name__=='__main__':
     bound=sys.argv[1]
     assert bound in ('AGY','Codex')

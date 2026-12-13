@@ -148,3 +148,20 @@ enum UsagePage {
         return nil
     }
 }
+
+// Claim just the selected legacy row. Recheck its original data and the live
+// profile after the next scan. Never change the sampling time or resets.
+enum QuotaHistory {
+    typealias Row = [String:Any]
+    static func claiming(_ row:Row, in history:[Row], profile:String, now:Int) -> [Row]? {
+        guard !profile.isEmpty, row["profile"] as? String == profile,
+              let t=row["t"] as? Int, t>0, t<=now, now-t<604800,
+              let v=row["v"] as? [Double],v.count==4,v.allSatisfy({(0...100).contains($0)}) else{return nil}
+        let matches=history.indices.filter{history[$0]["t"] as? Int==t && history[$0]["v"] as? [Double]==v}
+        guard matches.count==1,let i=matches.first,history[i]["profile"]==nil else{return nil}
+        var updated=history
+        updated[i]["profile"]=profile
+        updated[i]["source"]="legacy"
+        return updated
+    }
+}

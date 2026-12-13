@@ -20,6 +20,13 @@ body.mini{background:transparent;overflow:hidden;user-select:none;--line:#34363b
 }
 .mini button.toolbar{height:100%;font-size:11px;font-variant-numeric:tabular-nums}
 @media(max-height:28px){.mini main{padding:0 9px;background:#1c1d21;border-color:#303238}}
+.recovery{border-color:#5a4934;background:#241f19}
+.recovery h3,.attention{color:#ffca89}
+.recovery .pair{padding:10px 0;border-top:1px solid #423727;gap:8px}
+.recovery .pair span{flex:1;font-variant-numeric:tabular-nums}
+.recovery button{white-space:nowrap}
+.statusline{font-size:12px;line-height:1.65;color:#b4bdc7;margin:9px 0}
+.mini .rings+button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 </style><body><main>正在索引本机历史…</main><div id="warning"></div>
 <script>
 const bound=/*HOST*/''
@@ -36,37 +43,92 @@ const pad=x=>String(x).padStart(2,'0'),day=t=>{let d=new Date(t*1000);return d.g
 const total=r=>r[4]+r[5]+r[6],sum=(a,f=total)=>a.reduce((t,r)=>t+f(r),0),pct=(a,b)=>b?(a*100/b).toFixed(1)+'%':'—'
 function stats(rows){let a=sum(rows,r=>r[4]),b=sum(rows,r=>r[5]),o=sum(rows,r=>r[6]);return {a,b,o,t:a+b+o,rate:pct(b,a+b),count:rows.length}}
 function ring(x){let c=x==null?'#74777d':x<=20?'#ff8276':x<=50?'#ffc563':'#76e7bd';return '<span><svg width="15" height="15" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" stroke="#41444a" stroke-width="2.3" fill="none"/><circle cx="10" cy="10" r="8" stroke="'+c+'" stroke-width="2.3" fill="none" transform="rotate(-90 10 10)" stroke-dasharray="'+(x||0)*.502655+' 51"/></svg>'+(x==null?'—':Math.round(x)+'%')+'</span>'}
+function validRow(q){
+ return q && Number.isInteger(q.t)&&q.t>0&&q.t<=now()+1&&Array.isArray(q.v)&&q.v.length===4&&
+   q.v.every(x=>Number.isFinite(x)&&x>=0&&x<=100)
+}
 function historyForProfile(){
- return D.profile?(C.history||[]).filter(q=>q.profile===D.profile):[]
+ return D.profile?(C.history||[]).filter(q=>validRow(q)&&q.profile===D.profile).sort((a,b)=>a.t-b.t):[]
+}
+function legacyRows(){
+ return (C.history||[]).filter(q=>validRow(q)&&q.profile==null).sort((a,b)=>b.t-a.t)
+}
+function remaining(q){
+ if(!q)return []
+ return q.v.map((v,i)=>{
+  let expires=q.expiry?.[i]??(i%2?q.reset?.[(i-1)/2]:null)
+  return now()<Math.min(expires??Infinity,q.t+(i%2?604800:18000))?v:null
+ })
 }
 function balances(){
- if(!D.profile)return []
+ if(!D.profile||D.failed)return []
  if(D.platform==='Codex')return [300,10080].map(m=>{
   let z=D.q?.slice(1).find(z=>z[1]===m)
   return z&&z[2]>now()?100-z[0]:null
  })
- let q=historyForProfile().at(-1)
- if(!q)return []
- return q.v.map((v,i)=>{
-  let expires=q.expiry?.[i]||(i%2?q.reset?.[(i-1)/2]:null)
-  return now()<Math.min(expires||Infinity,q.t+(i%2?604800:18000))?v:null
- })
+ return remaining(historyForProfile().at(-1))
+}
+function quotaLabel(){
+ if(D.failed)return '采集异常 · 查看'
+ if(C.configError)return '配置异常 · 查看'
+ if(!D.profile)return '账号待识别'
+ let cod=D.platform==='Codex',q=historyForProfile().at(-1),t=cod?D.q?.[0]:q?.t,x=balances()
+ if(!t){
+  if(cod)return D.source==='missing'?'日志目录不可用':'等待新额度日志'
+  if(legacyRows().some(q=>remaining(q).some(v=>v!=null)))return '旧快照 · 确认归属'
+  if(C.autoQuota)return !C.permission?'待授权辅助功能':C.pageStatus==='unavailable'?'未读到额度页':'请打开额度页'
+  return legacyRows().length?'旧快照已过期':'未采集 · 录入额度'
+ }
+ let kind=x.every(v=>v==null)?'已过期':cod?'日志':q.source==='page'?'自动':q.source==='legacy'?'旧快照':'快照'
+ return kind+' · '+time(t)
 }
 function quota(){
- let cod=D.platform==='Codex',q=historyForProfile().at(-1),x=balances()
- let names=cod?['Codex']:['Gemini','Claude/GPT'],t=cod?D.q?.[0]:q?.t
- let label=!D.profile?'账号待识别':!t?(cod?'待新额度日志':C.autoQuota?'待打开额度页':'待录入额度'):
-   (x.every(v=>v==null)?'已过期':cod?'日志':q.source==='page'?'自动':'快照')+' · '+time(t)
- return '<div class="rings"><small title="本地快照">剩余额度</small><small>5 小时</small><small>周额度</small>'+names.map((name,i)=>'<div>'+name+'</div>'+ring(x[2*i])+ring(x[2*i+1])).join('')+'</div><button class="dim" onclick="openTab(4)">'+label+' ›</button>'
+ let names=D.platform==='Codex'?['Codex']:['Gemini','Claude/GPT'],x=balances()
+ return '<div class="rings"><small title="本地快照">剩余额度</small><small>5 小时</small><small>周额度</small>'+names.map((name,i)=>'<div>'+name+'</div>'+ring(x[2*i])+ring(x[2*i+1])).join('')+'</div><button class="dim" onclick="openTab(4)">'+quotaLabel()+' ›</button>'
+}
+function health(){
+ let issues=[]
+ if(D.failed)issues.push('采集进程未响应，请重新检查或重启挂件')
+ if(C.configError)issues.push('本地设置无法读取，已停止覆盖原文件')
+ if(D.source==='missing')issues.push('日志目录不存在或不可读')
+ if(D.source==='empty')issues.push('尚无可计量记录')
+ if(D.errors)issues.push('部分计量记录解析失败')
+ if(!D.profile)issues.push('账号标记不可用，额度已隐藏')
+ if(D.platform==='AGY'&&C.autoQuota&&!C.permission)issues.push('辅助功能未授权')
+ if(D.platform==='AGY'&&C.autoQuota&&C.permission&&C.pageStatus==='unavailable')issues.push('未读到完整的额度页，请让两组 Remaining 同时可见')
+ if((C.history||[]).some(q=>!validRow(q)))issues.push('有无效快照，已跳过')
+ let x=balances()
+ if(x.some(v=>v==null))issues.push('部分额度已过期或缺失，请更新快照')
+ let checked=C.checked?'上次检查 '+time(C.checked):'等待首次检查'
+ return '<div class="statusline">'+checked+' · '+(issues.length?'<span class="attention">'+issues.join('。')+'</span>':'本地采集正常')+'</div>'
+}
+function claimLegacy(index){
+ let q=legacyRows()[index]
+ if(!D.profile||!q||!remaining(q).some(v=>v!=null))return
+ qDirty=false
+ host('claim',{profile:D.profile,t:q.t,v:q.v})
+}
+function recovery(){
+ let old=legacyRows()
+ if(!old.length)return ''
+ let canClaim=q=>D.profile&&!C.configError&&remaining(q).some(v=>v!=null)
+ let list=old.map((q,i)=>'<div class="pair"><small>'+time(q.t)+'</small><span>Gemini '+q.v[0]+'% / '+q.v[1]+'%　Claude/GPT '+q.v[2]+'% / '+q.v[3]+'%</span>'+
+ (canClaim(q)?'<button class="accent" onclick="claimLegacy('+i+')">确认属于当前账号</button>':'<small>'+(remaining(q).every(v=>v==null)?'已过期':'仅查阅')+'</small>')+'</div>').join('')
+ let prompt='<p>按 5 小时 / 周额度显示。仅确认属于当前账号的记录，保留原采样和重置时间。不确定时请采集新额度。</p>'
+ return !historyForProfile().length&&old.some(canClaim)?'<section class="recovery"><h3>升级后，请确认旧快照归属</h3>'+prompt+list+'</section>':
+  '<details class="recovery"><summary>未标记账号的旧快照 · '+old.length+' 条</summary>'+prompt+list+'</details>'
 }
 function spark(vals,labels=[],color='#76e7bd'){
  let max=Math.max(...vals,1),w=mini?198:800,h=mini?40:142,dx=w/Math.max(1,vals.length-1),y=v=>h-3-v/max*(h-9),path=vals.map((v,i)=>(i?'L':'M')+(i*dx).toFixed(2)+' '+y(v).toFixed(2)).join(' ')
  return '<svg class="spark" viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none"><defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="'+color+'" stop-opacity=".23"/><stop offset="1" stop-color="'+color+'" stop-opacity="0"/></linearGradient></defs>'+[.25,.5,.75,1].map(k=>'<path d="M0 '+(k*h)+'h'+w+'" stroke="#36393f" opacity=".5"/>').join('')+'<path d="'+path+' L'+w+' '+h+' H0Z" fill="url(#fade)"/><path d="'+path+'" stroke="'+color+'" stroke-width="1.6" fill="none" vector-effect="non-scaling-stroke"/>'+vals.map((v,i)=>'<circle cx="'+i*dx+'" cy="'+y(v)+'" r="'+(mini?1:3)+'" fill="'+color+'"><title>'+esc(labels[i]||'')+' · '+n(v)+'</title></circle>').join('')+'</svg>'
 }
 function receive(d,c){
- if(d.failed){if(D){D.profile=null;D.q=null;qDirty=false;render()}alertLocal('本地采集失败');return}
+ if(d.failed){
+  D={...D,platform:bound||D?.platform,s:S,profile:null,q:null,failed:true};C=c||{};qDirty=false
+  render();alertLocal('采集异常 · 请检查日志或重启挂件');return
+ }
  if((bound&&d.platform!==bound)||(D&&D.platform!==d.platform)){alertLocal('平台不符，已阻止更新');return}
- let switched=D&&D.profile!==d.profile
+ let switched=D&&(D.profile!==d.profile||D.failed)
  if(switched)qDirty=false
  D=d;C=c;S=D.s;alertLocal(D.errors?'有 '+D.errors+' 条记录无法计入':'')
  if(!switched&&!mini&&(qDirty||document.activeElement.tagName==='INPUT'))return
@@ -121,15 +183,13 @@ function filterGroup(i){
 function quotaPage(){
  let h=historyForProfile(),last=h.at(-1),cod=D.platform==='Codex',v=balances()
  let tag=D.profile?'本地账号 · '+esc(D.profile.slice(0,6).toUpperCase()):'账号待识别'
- let s='<section><div class="pair"><h3>'+tag+'</h3><button onclick="host(\'refresh\');this.textContent=\'正在检查…\'">重新检查本地数据</button></div>'+quota()+
+ let s=(cod?'':recovery())+'<section><div class="pair"><h3>'+tag+'</h3><button onclick="host(\'refresh\');this.textContent=\'正在检查…\'">重新检查本地数据</button></div>'+health()+quota()+
   '<p>Token 按本机累计，额度按账号显示。'+(!D.profile?'当前没有可靠的账号标记，已暂停显示额度。':'')+'</p>'
  if(cod)return s+'<small>每 4 秒检查本地日志。首次识别、切换账号后等下一条额度记录。过期或缺失的窗口显示 —。</small>'+(D.q?'<p>'+D.q.slice(1).map(z=>(z[1]===300?'5 小时':'周额度')+' · '+time(z[2])+' 到期').join('　')+'</p>':'')+'</section>'
  s+='<label><input id="autoQuota" type="checkbox" '+(C.autoQuota?'checked':'')+' onchange="save({autoQuota:this.checked})">自动读取 AGY 额度</label>'+
   '<small>仅在 AGY 位于前台，且 Settings → Models → Models &amp; Usage 的两组 Remaining 都可见时读取。不点击刷新，不联网。</small>'+
   (C.autoQuota?(C.permission?'<p class="mint">已允许辅助功能 · 打开额度页后停留约 4 秒</p>':'<p>需允许 Token Pulse 使用 macOS 辅助功能。未授权时仍可手动录入。</p><button onclick="host(\'authorize\')">申请辅助功能权限</button>'):'')+'</section>'
- let legacy=(C.history||[]).filter(q=>!q.profile)
  const rows=a=>table(['采样时间','Gemini 5h','周','Claude/GPT 5h','周'],a.slice().reverse().map(q=>[null,time(q.t),...q.v.map(x=>esc(x)+'%')]))
- if(legacy.length)s+='<details><summary>未标记账号的旧快照 · '+legacy.length+' 条，仅供查阅</summary>'+rows(legacy)+'</details>'
  if(!D.profile)return s
  s+='<section><h3>手动记录剩余额度（%）</h3><form id="snapshot" oninput="qDirty=true" onsubmit="record(event)"><div class="two">'+['Gemini','Claude / GPT'].map((m,i)=>'<div><p>'+m+'</p>'+['5 小时','周额度'].map((k,j)=>'<label>'+k+'<input required type="number" min="0" max="100" step="0.1" placeholder="%" id="q'+(i*2+j)+'"></label>').join('')+'<label>周重置<input style="width:200px" type="datetime-local" id="reset'+i+'"></label></div>').join('')+'</div><button class="accent">保存当前账号快照</button></form></section>'
  return s+'<section><h3>额度变化 · '+h.length+' 次记录</h3>'+[0,1].map(i=>{
@@ -153,7 +213,7 @@ function insights(rows){
  let high=Math.max(...hours),avg=a.t/rows.length,spikes=rows.filter(r=>total(r)>3*avg).sort((a,b)=>total(b)-total(a))
  return '<div class="grid">'+card('缓存复用率',a.rate)+card('前五会话占比',pct(top,a.t))+card('高峰时段',high?hours.indexOf(high)+' 时':'—')+card('高消耗步骤',spikes.length)+'</div><section><h3>时段分布 · 本机时间</h3><div class="heat">'+hours.map((v,i)=>'<span title="'+i+'时 · '+n(v)+'" style="background:rgba(118,231,189,'+(.06+.92*v/(high||1))+')"></span>').join('')+'</div><div class="axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div></section><section><h3>高消耗步骤 · 超过区间均值 3 倍</h3><p>按用量列出前 20 条，点击查看所属会话。</p>'+table(['会话','时间','轮次','消耗','均值倍数'],spikes.slice(0,20).map(r=>[r[8],esc(S[r[8]].name),time(r[0]),r[1],n(total(r)),(total(r)/avg).toFixed(1)]))+'</section>'
 }
-function settings(){return '<section><h3>'+D.platform+' 挂件</h3><label><input type="checkbox" onchange="save({disabled:this.checked})" '+(C.disabled?'checked':'')+'>隐藏此客户端挂件</label><label><input type="checkbox" onchange="save({hide:this.checked})" '+(C.hide?'checked':'')+'>隐藏会话明细</label><label>额度预警线（%）<input type="number" min="0" max="100" value="'+(C.threshold??20)+'" onchange="if(this.checkValidity())save({threshold:+this.value})"></label><p>拖动标题或边缘可单独调整位置和大小。窄窗口会自动收起，点击“＋”可展开。AGY 侧栏打开时，挂件移至工具栏。可在菜单栏手动切换。</p><button onclick="host(&quot;reset&quot;)">恢复本端默认位置</button><p></p></section><section><h3>本地数据</h3><p>'+(D.platform==='AGY'?'AGY 只读本机历史索引和 transcript.jsonl。输入、缓存读取及输出分别计入处理总量，子会话单列。':'Codex 读取本地 sessions，按累计值差分，缓存从输入中拆出。')+'</p><p>最近活跃按最后计量时间选择，回看旧会话请在会话分析中锁定。额度按快照显示，低于或等于预警线时小窗显示提示。没有重新请求平台额度。</p><p>日志每 4 秒检查一次。仅在内存保留统计、会话标题和项目标签。偏好与额度快照保存在本机 Application Support/Token Pulse。计量结果不代表账单。</p><button onclick="host(&quot;quit&quot;)">退出 Token Pulse</button></section>'}
+function settings(){return '<section>'+health()+'<h3>'+D.platform+' 挂件</h3><label><input type="checkbox" onchange="save({disabled:this.checked})" '+(C.disabled?'checked':'')+'>隐藏此客户端挂件</label><label><input type="checkbox" onchange="save({hide:this.checked})" '+(C.hide?'checked':'')+'>隐藏会话明细</label><label>额度预警线（%）<input type="number" min="0" max="100" value="'+(C.threshold??20)+'" onchange="if(this.checkValidity())save({threshold:+this.value})"></label><p>拖动标题或边缘可单独调整位置和大小。窄窗口会自动收起，点击“＋”可展开。AGY 侧栏打开时，挂件移至工具栏。可在菜单栏手动切换。</p><button onclick="host(&quot;reset&quot;)">恢复本端默认位置</button><p></p></section><section><h3>本地数据</h3><p>'+(D.platform==='AGY'?'AGY 只读本机历史索引和 transcript.jsonl。输入、缓存读取及输出分别计入处理总量，子会话单列。':'Codex 读取本地 sessions，按累计值差分，缓存从输入中拆出。')+'</p><p>最近活跃按最后计量时间选择，回看旧会话请在会话分析中锁定。额度按快照显示，低于或等于预警线时小窗显示提示。没有重新请求平台额度。</p><p>日志每 4 秒检查一次。仅在内存保留统计、会话标题和项目标签。偏好与额度快照保存在本机 Application Support/Token Pulse。计量结果不代表账单。</p><button onclick="host(&quot;quit&quot;)">退出 Token Pulse</button></section>'}
 function render(){
  let all=S.flatMap((s,i)=>s.rows.map(r=>[...r,i]))
  if(mini&&D.platform==='AGY'&&innerHeight<=28){
@@ -173,8 +233,8 @@ function render(){
 let lastBalance=''
 setInterval(()=>{
  if(!D||(!mini&&tab!==4)||qDirty)return
- const key=JSON.stringify(balances())
- if(lastBalance!==key){if(lastBalance)render();lastBalance=key}
+ const key=JSON.stringify([balances(),quotaLabel()])
+ if(lastBalance!==key){if(lastBalance&&document.activeElement.tagName!=='INPUT')render();lastBalance=key}
 },4000)
 host('ready')
 </script></body></html>

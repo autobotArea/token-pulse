@@ -68,3 +68,34 @@ with patch('collect.time.time',return_value=start+30) as clock:
     for p in (fixtures._base/'Library/Application Support/Token Pulse').glob('*-quota-state.json'):
         assert not p.stat().st_mode & 0o077 and '@local' not in p.read_text() and 'a'*64 not in p.read_text()
 print('PASS account isolation, retained totals, cutoff, expiry, unreadable markers, anonymous state')
+# Absence and inactivity are different states. Neither is a reason to reset totals.
+for name,folder in [('AGY',fixtures._base/'.gemini/antigravity/brain'),('Codex',fixtures._base/'.codex/sessions')]:
+    assert scan(name)['source']=='ready'
+    moved=folder.with_name('test-hold')
+    folder.rename(moved)
+    assert scan(name)['source']=='missing'
+    folder.mkdir()
+    assert scan(name)['source']=='empty'
+    folder.rmdir()
+    moved.rename(folder)
+    assert scan(name)['source']=='ready'
+print('PASS local data source missing, empty, restored')
+
+import upgrade
+with tempfile.TemporaryDirectory() as directory:
+    folder=Path(directory)
+    target,candidate,backup=[folder/name for name in ('current','new','backup')]
+    for app,label in [(target,'original'),(candidate,'update')]:
+        app.mkdir()
+        (app/'label').write_text(label)
+    with patch.object(upgrade,'stop'),patch.object(upgrade,'launch',side_effect=[RuntimeError('simulated startup failure'),None]) as launch:
+        try:upgrade.replace(target,candidate,backup,True)
+        except RuntimeError as e:assert 'simulated' in str(e)
+        else:raise AssertionError('Expected rollback')
+        assert launch.call_count==2 and (target/'label').read_text()=='original'
+    with patch.object(upgrade,'stop'),patch.object(upgrade,'launch'):
+        upgrade.replace(target,candidate,backup,True)
+        assert (target/'label').read_text()=='update'
+        upgrade.replace(target,backup,candidate,False)
+        assert (target/'label').read_text()=='original'
+print('PASS simulated startup failure, rollback and explicit restore')

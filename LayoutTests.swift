@@ -17,6 +17,16 @@ import Cocoa
         precondition(sample.record(profile:"one",previous:roundTrip)==nil)
         precondition(sample.record(profile:"two",previous:roundTrip) != nil)
         print("PASS AGY usage labels, resets, invalid/partial pages, duplicate suppression and account isolation")
+        let legacyQuota:QuotaHistory.Row=["t":500,"v":[22.0,18,55,4],"reset":[550,600]]
+        var request=legacyQuota
+        request["profile"]="first"
+        let claimed=QuotaHistory.claiming(request,in:[legacyQuota],profile:"first",now:510)!
+        precondition(claimed[0]["t"] as? Int==500 && claimed[0]["reset"] as? [Int]==[550,600])
+        precondition(QuotaHistory.claiming(request,in:claimed,profile:"first",now:520)==nil)
+        precondition(QuotaHistory.claiming(request,in:[legacyQuota],profile:"other",now:510)==nil)
+        precondition(QuotaHistory.claiming(request,in:[legacyQuota,legacyQuota],profile:"first",now:510)==nil)
+        precondition(QuotaHistory.claiming(request,in:[legacyQuota],profile:"first",now:605300)==nil)
+        print("PASS migration keeps time, resets and rejects duplicates, wrong profiles and stale rows")
         let ag=Geometry(.agy),cx=Geometry(.codex)
         let ids:Set<Int>=[30,40]
         func entry(_ id:Int,_ x:CGFloat,_ y:CGFloat,_ w:CGFloat,_ h:CGFloat)->WindowEntry{

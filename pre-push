@@ -1,0 +1,19 @@
+#!/bin/bash
+# Check the outgoing object, never an unrelated working tree.
+set -euo pipefail
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/pulse-push.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+while read -r local_ref oid remote_ref old; do
+    [[ "$oid" =~ ^0+$ ]] && continue
+    tree="$tmp/$oid"
+    if [[ ! -d "$tree" ]]; then
+        mkdir "$tree"
+        git archive --format=tar "$oid" | tar -xf - -C "$tree"
+        if [[ -n "$(find "$tree" -mindepth 1 ! -type f -print -quit)" ]]; then
+            echo 'Release tree contains a directory or symbolic link' >&2
+            exit 1
+        fi
+        echo "Token Pulse · $remote_ref · $oid"
+        (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; bash "$tree/qa.sh") </dev/null
+    fi
+done
