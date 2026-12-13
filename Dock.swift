@@ -64,12 +64,77 @@ struct Placement {
     let anchor:WindowEntry
     let frame:CGRect
     let needsOrder:Bool
-    static func locate(host:Host,pids:Set<pid_t>,windows:[WindowEntry],widget:Int,otherWidgets:Set<Int>,geometry:Geometry,expand:Bool) -> Placement? {
+    static func locate(host:Host,pids:Set<pid_t>,windows:[WindowEntry],widget:Int,otherWidgets:Set<Int>,geometry:Geometry,expand:Bool,sidePane:Bool=false) -> Placement? {
         guard let i=windows.firstIndex(where:{pids.contains($0.pid) && $0.bounds.width>=420 && $0.bounds.height>=220}) else{return nil}
-        let anchor=windows[i], frame=geometry.frame(in:anchor.bounds,host:host,expand:expand)
+        let anchor=windows[i]
+        let frame:CGRect
+        if host == .agy && sidePane {
+            // Only use the toolbar. Leave full-screen and sidebar controls free.
+            guard anchor.bounds.width>=1050 else{return nil}
+            frame=CGRect(x:anchor.bounds.maxX-244,y:anchor.bounds.maxY-33,width:148,height:26)
+        }else{
+            frame=geometry.frame(in:anchor.bounds,host:host,expand:expand)
+        }
         // Never draw over a foreground app, even when the host is partly visible.
         if windows[..<i].contains(where:{!otherWidgets.contains($0.id) && $0.bounds.intersects(frame)}){return nil}
         let above=windows[..<i].contains(where:{$0.id==widget})
         return Placement(anchor:anchor,frame:frame,needsOrder:!above)
+    }
+}
+
+// Antigravity stores pane visibility per conversation, independently of the
+// native window bounds. Decode only the flag, never tab inputs or file paths.
+struct PaneState {
+    private struct Storage:Decodable {
+        let payload:String
+        enum CodingKeys:String,CodingKey {case payload="aux-pane-session"}
+    }
+    private struct Session:Decodable {let conversationPanes:[String:Pane]}
+    private struct Pane:Decodable {let isPaneOpen:Bool}
+    private var flags:[String:Bool]=[:]
+    private var lastKey:String?
+    private(set) var open=false
+    private(set) var override:Bool?
+    var compact:Bool {override ?? open}
+    mutating func toggle(){override = !compact}
+    mutating func reset(){override=nil}
+    mutating func load(_ data:Data) throws {
+        let decoder=JSONDecoder()
+        let text=try decoder.decode(Storage.self,from:data).payload
+        let next=try decoder.decode(Session.self,from:Data(text.utf8)).conversationPanes.mapValues{$0.isPaneOpen}
+        if next==flags{return}
+        let changed=next.keys.filter{next[$0] != flags[$0]}
+        // On launch only, prefer the last serialized entry as a hint. Once
+        // running, a change to an older entry always wins over list order.
+        if changed.count==1 {lastKey=changed.first}
+        else if !changed.isEmpty || lastKey.flatMap({next[$0]})==nil {
+            let candidates=changed.isEmpty ? Array(next.keys):Array(changed)
+            lastKey=candidates.compactMap{key -> (String,String.Index)? in
+                guard let index=text.range(of:"\""+key+"\"",options:.backwards)?.lowerBound else{return nil}
+                return (key,index)
+            }.max{$0.1<$1.1}?.0
+        }
+        flags=next
+        open=lastKey.flatMap{flags[$0]} ?? false
+        override=nil
+    }
+}
+final class PaneReader {
+    var state=PaneState()
+    private let file:URL
+    private var modified:Date?
+    private var nextPoll:TimeInterval=0
+    init(file:URL=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Antigravity/app_storage.json")){self.file=file}
+    func poll(){
+        let now=ProcessInfo.processInfo.systemUptime
+        guard now>=nextPoll else{return}
+        nextPoll=now+0.2
+        guard let attrs=try? FileManager.default.attributesOfItem(atPath:file.path),
+              attrs[.type] as? FileAttributeType == .typeRegular,
+              let size=attrs[.size] as? Int, size<8_388_608,
+              let date=attrs[.modificationDate] as? Date,date != modified,
+              let data=try? Data(contentsOf:file) else{return}
+        do {try state.load(data);modified=date}
+        catch {nextPoll=now+1} // Retry partial writes without flashing the panel.
     }
 }

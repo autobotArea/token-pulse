@@ -33,6 +33,8 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
     var name:String {host.rawValue}
     var store:URL {base.appendingPathComponent(name+".json")}
     var key:String {"dock21."+name}
+    var paneReader:PaneReader?
+    var paneMenu:NSMenuItem?
     var geometry:Geometry
     var anchor:CGRect?
     var expand=false, resizing=false
@@ -47,6 +49,7 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
     init(_ h:Host){
         host=h;geometry=Geometry(h)
         super.init()
+        if host == .agy {paneReader=PaneReader()}
         if let d=prefs.data(forKey:key),let g=try? JSONDecoder().decode(Geometry.self,from:d){geometry=g}
         else if let d=prefs.data(forKey:"dock2."+name),var g=try? JSONDecoder().decode(Geometry.self,from:d){
             g.upgradeLegacyDefaults(h)
@@ -96,15 +99,19 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
     func windowDidEndLiveResize(_ n:Notification){resizing=false;adjust(true)}
     func track(_ windows:[WindowEntry],_ ids:Set<Int>){
         guard !resizing && !panel.dragging else{return}
+        if !pids.isEmpty {paneReader?.poll()}
+        let compact=paneReader?.state.compact ?? false
+        let action=compact ? "AGY · 恢复完整挂件":"AGY · 收到工具栏"
+        if let item=paneMenu,item.title != action {item.title=action}
         guard config["disabled"] as? Bool != true,
-              let p=Placement.locate(host:host,pids:pids,windows:windows,widget:panel.windowNumber,otherWidgets:ids,geometry:geometry,expand:expand) else {
+              let p=Placement.locate(host:host,pids:pids,windows:windows,widget:panel.windowNumber,otherWidgets:ids,geometry:geometry,expand:expand,sidePane:compact) else {
             if panel.isVisible {panel.orderOut(nil)}
             if lastStatus != "hidden"{trace(name+" hidden");lastStatus="hidden"}
             return
         }
         anchor=p.anchor.bounds
         let f=p.frame
-        if !geometry.autoCollapse(in:p.anchor.bounds,host:host) {expand=false}
+        if !compact && !geometry.autoCollapse(in:p.anchor.bounds,host:host) {expand=false}
         if panel.frame != f {
             panel.minSize=NSSize(width:1,height:1);panel.maxSize=NSSize(width:400,height:650)
             panel.setFrame(f,display:true)
@@ -117,7 +124,8 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
             if lastStatus != s {trace(name+" "+s);lastStatus=s}
         }
     }
-    @objc func reset(){geometry=Geometry(host);expand=false;persist();config["disabled"]=false;save(config)}
+    @objc func togglePane(){paneReader?.state.toggle()}
+    @objc func reset(){paneReader?.state.reset();geometry=Geometry(host);expand=false;persist();config["disabled"]=false;save(config)}
     @objc func details(){showDetails(0)}
     func showDetails(_ tab:Int){pendingTab=tab;app.activate(ignoringOtherApps:true);detail.makeKeyAndOrderFront(nil);send()}
     func stop(){input.fileHandleForWriting.closeFile();if proc.isRunning{proc.terminate()}}
@@ -184,6 +192,10 @@ class Client:NSObject,NSApplicationDelegate {
             let w=Widget(host);widgets.append(w)
             for (s,a) in [("用量详情",#selector(Widget.details)),("恢复挂件位置",#selector(Widget.reset))]{
                 menu.addItem(withTitle:host.rawValue+" · "+s,action:a,keyEquivalent:"").target=w
+            }
+            if host == .agy {
+                let item=menu.addItem(withTitle:"AGY · 收到工具栏",action:#selector(Widget.togglePane),keyEquivalent:"")
+                item.target=w;w.paneMenu=item
             }
             menu.addItem(.separator())
         }

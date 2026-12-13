@@ -31,6 +31,24 @@ import Cocoa
         var manual=cx;manual.bottom=30
         let restore=try JSONDecoder().decode(Geometry.self,from:JSONEncoder().encode(manual))
         precondition(place(.codex,[other],restore)?.frame.minY==30)
+        func paneData(_ first:Bool,_ last:Bool) throws -> Data {
+            let inner=#"{"conversationPanes":{"first":{"isPaneOpen":\#(first)},"last":{"isPaneOpen":\#(last)}}}"#
+            return try JSONSerialization.data(withJSONObject:["aux-pane-session":inner])
+        }
+        var pane=PaneState()
+        try pane.load(paneData(false,true));precondition(pane.compact)
+        let toolbar=Placement.locate(host:.agy,pids:[1],windows:[full],widget:30,otherWidgets:ids,geometry:ag,expand:false,sidePane:pane.compact)!
+        precondition(toolbar.frame.maxY==942 && toolbar.frame.minY==916 && toolbar.frame.maxX==1416)
+        let unaffected=Placement.locate(host:.codex,pids:[2],windows:[other],widget:40,otherWidgets:ids,geometry:cx,expand:false,sidePane:true)!
+        precondition(unaffected.frame==codexFrame)
+        try pane.load(paneData(false,false));precondition(!pane.compact)
+        try pane.load(paneData(true,false));precondition(pane.compact)
+        do { try pane.load(Data("{".utf8));preconditionFailure() } catch {precondition(pane.compact)}
+        pane.toggle();precondition(!pane.compact)
+        try pane.load(paneData(true,false));precondition(!pane.compact)
+        try pane.load(paneData(false,false));precondition(pane.override==nil && !pane.compact)
+        precondition(place(.agy,[full])!.frame==agFrame)
+        print("PASS pane on/off, partial writes, manual override, Codex isolation")
         let split=[entry(1,0,0,756,949),entry(2,756,0,756,949)]
         let a=place(.agy,split)!,c=place(.codex,split)!
         precondition(a.frame.height==34 && c.frame.height==34 && !c.frame.intersects(a.frame))

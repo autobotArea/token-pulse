@@ -44,7 +44,7 @@ with sync_playwright() as p:
      pg.locator('form button').click()
      assert pg.locator('tbody tr').count()==2
    cod=scan('Codex')
-  for data,width,height in [(d,220,380),(cod,302,440),(d,210,370),(cod,210,370),(d,154,34),(cod,154,34),(d,220,84),(cod,222,84),(cod,1020,710)]:
+  for data,width,height in [(d,148,26),(d,220,380),(cod,302,440),(d,210,370),(cod,210,370),(d,154,34),(cod,154,34),(d,220,84),(cod,222,84),(cod,1020,710)]:
    pg.goto('about:blank')
    pg.set_viewport_size(dict(width=width,height=height))
    platform=data['platform']
@@ -55,6 +55,11 @@ with sync_playwright() as p:
    if width<400:
     print(platform,width,height,pg.evaluate('[main.scrollHeight,main.scrollWidth]'))
     assert pg.evaluate('main.scrollHeight<=innerHeight&&main.scrollWidth<=innerWidth')
+    if height==26:
+     assert pg.locator('.toolbar').count()==1 and pg.locator('.rings').count()==0
+     pg.evaluate("window.webkit={messageHandlers:{host:{postMessage:m=>window.sent=m}}}")
+     pg.locator('.toolbar').click()
+     assert pg.evaluate('sent.a')=='detail'
     if height>120:
      assert pg.locator('.rings svg').count()==(2 if platform=='Codex' else 4)
      if width in (220,302):
