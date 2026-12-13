@@ -89,9 +89,7 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
         guard let a=anchor else{return}
         let f=panel.frame
         geometry.right=max(6,a.maxX-f.maxX)
-        if host == .codex {
-            if !size {geometry.bottom=max(6,f.minY-a.minY)}
-        } else {geometry.top=max(36,a.maxY-f.maxY)}
+        if !size {geometry.bottom=max(6,f.minY-a.minY)}
         if size && f.height>120{geometry.width=f.width;geometry.height=f.height}
         persist()
     }

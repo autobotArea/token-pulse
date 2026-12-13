@@ -28,7 +28,7 @@ struct WindowEntry {
 }
 struct Geometry:Codable {
     var width:CGFloat, height:CGFloat, right:CGFloat, top:CGFloat
-    // Older saves only contain top. Codex now measures from the bottom.
+    // Keep top for legacy saves. Both hosts now measure from the bottom.
     var bottom:CGFloat?
     var folded=false
     init(_ h:Host){width=h.initial.width;height=h.initial.height;right=h.inset.x;top=h.inset.y}
@@ -39,7 +39,7 @@ struct Geometry:Codable {
     }
     var bottomInset:CGFloat { max(6,bottom ?? 16) }
     func autoCollapse(in b:CGRect,host:Host)->Bool {
-        let short = host == .codex ? b.height < height+bottomInset+360 : b.height < 560
+        let short = b.height < height+bottomInset+360
         return b.width < (host == .agy ? 1400 : 1210) || short
     }
     func frame(in b:CGRect,host:Host, expand:Bool=false)->CGRect {
@@ -51,12 +51,8 @@ struct Geometry:Codable {
         let w = chip ? min(154,b.width-24) : min(width,small ? 222:380,b.width-24)
         let h:CGFloat = chip ? 34 : small ? 84 : min(height,b.height-64)
         let x = min(max(6,right),b.width-w-6)
-        if host == .codex {
-            let gap = min(bottomInset,b.height-h-36)
-            return CGRect(x:round(b.maxX-w-x),y:round(b.minY+gap),width:w,height:h)
-        }
-        let y = min(max(36,top),b.height-h-12)
-        return CGRect(x:round(b.maxX-w-x),y:round(b.maxY-h-y),width:w,height:h)
+        let gap = min(bottomInset,b.height-h-36)
+        return CGRect(x:round(b.maxX-w-x),y:round(b.minY+gap),width:w,height:h)
     }
 }
 

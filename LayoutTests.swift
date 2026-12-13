@@ -11,10 +11,10 @@ import Cocoa
             Placement.locate(host:h,pids:h == .agy ? [1]:[2],windows:windows,widget:h == .agy ? 30:40,otherWidgets:ids,geometry:g ?? Geometry(h),expand:expand)
         }
         let full=entry(1,0,0,1512,949),other=entry(2,0,0,1512,949)
-        precondition(place(.agy,[full])?.frame==CGRect(x:1274,y:519,width:220,height:380))
+        precondition(place(.agy,[full])?.frame==CGRect(x:1274,y:16,width:220,height:380))
         precondition(place(.codex,[other])?.frame==CGRect(x:1203,y:16,width:302,height:440))
         let agFrame=place(.agy,[full])!.frame, codexFrame=place(.codex,[other])!.frame
-        precondition(agFrame.minX-1264==10 && 1504-agFrame.maxX==10 && 949-agFrame.maxY-40==10)
+        precondition(agFrame.minX-1264==10 && 1504-agFrame.maxX==10 && agFrame.minY==16 && 949-agFrame.maxY>=360)
         precondition(codexFrame.minX+0.5==1203.5 && codexFrame.maxX-0.5==1504.5 && codexFrame.minY==16 && 949-codexFrame.maxY==493)
         var legacy=ag;legacy.right=22;legacy.top=42;legacy.folded=true;legacy.upgradeLegacyDefaults(.agy)
         precondition(legacy.right==18 && legacy.top==50 && legacy.folded)
@@ -23,6 +23,15 @@ import Cocoa
         legacy.top=120;legacy.upgradeLegacyDefaults(.agy);precondition(legacy.top==120)
         let old=try JSONDecoder().decode(Geometry.self,from:Data(#"{"width":302,"height":440,"top":270,"right":7,"folded":false}"#.utf8))
         precondition(place(.codex,[other],old)?.frame==codexFrame)
+        let previousAGY=try JSONDecoder().decode(Geometry.self,from:Data(#"{"width":220,"height":380,"top":50,"right":18,"folded":false}"#.utf8))
+        precondition(place(.agy,[full],previousAGY)?.frame==agFrame)
+        let shortAGY=entry(1,-1500,55,1440,755)
+        let tallAGY=entry(1,-1500,55,1440,756)
+        precondition(place(.agy,[shortAGY])!.frame.height==84)
+        precondition(place(.agy,[tallAGY])!.frame.height==380)
+        precondition(place(.agy,[shortAGY],nil,true)!.frame.minY==71)
+        precondition(place(.agy,[entry(3,1190,650,320,250),full])?.frame==agFrame)
+        print("PASS AGY bottom, legacy settings, short host and upper-right clearance")
         let short=entry(2,-1400,55,1340,815)
         let tall=entry(2,-1400,55,1340,816)
         precondition(place(.codex,[short])!.frame.height==84)
@@ -57,14 +66,14 @@ import Cocoa
         precondition(place(.agy,[other,full])==nil && place(.codex,[other,full]) != nil)
         precondition(place(.codex,[full,other])==nil && place(.agy,[full,other]) != nil)
         precondition(place(.agy,[other])==nil && place(.codex,[])==nil)
-        precondition(place(.agy,[entry(3,1350,550,200,300),full])==nil)
+        precondition(place(.agy,[entry(3,1350,100,200,300),full])==nil)
         precondition(place(.agy,[entry(3,0,0,900,900),full]) != nil)
-        precondition(place(.agy,[entry(30,1274,519,220,380),full])?.needsOrder==false)
+        precondition(place(.agy,[entry(30,1274,16,220,380),full])?.needsOrder==false)
         precondition(place(.codex,[entry(2,0,0,90,40),other])?.anchor.bounds.width==1512)
-        var custom=ag;custom.right=40;custom.top=96;custom.width=246;custom.height=410
+        var custom=ag;custom.right=40;custom.bottom=30;custom.width=246;custom.height=410
         let saved=try JSONDecoder().decode(Geometry.self,from:JSONEncoder().encode(custom))
         let moved=entry(1,-1750,110,1512,949)
-        precondition(place(.agy,[moved],saved)?.frame==CGRect(x:-524,y:553,width:246,height:410))
+        precondition(place(.agy,[moved],saved)?.frame==CGRect(x:-524,y:140,width:246,height:410))
         precondition(place(.codex,[other],cx)?.frame.width==302)
         custom.folded=true
         precondition(place(.agy,[full],custom)?.frame.height==84)
@@ -77,7 +86,7 @@ import Cocoa
                         for expand in [false,true] {
                             let f=place(h,[b],nil,expand)!.frame
                             precondition(b.bounds.contains(f))
-                            if h == .codex {precondition(f.minY-b.bounds.minY == 16)}
+                            precondition(f.minY-b.bounds.minY == 16)
                             count+=1
                         }
                     }
