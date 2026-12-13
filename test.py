@@ -7,7 +7,7 @@ import json,time
 root=Path(__file__).resolve().parent
 d=scan('AGY')
 print(len(d['s']),d['errors'],sum(sum(r[4:7]) for s in d['s'] for r in s['rows']))
-c={'history':[{'t':int(time.time()),'v':[90,25,70,35]}]}
+c={'history':[{'profile':d['profile'],'t':int(time.time()),'v':[90,25,70,35]}]}
 with sync_playwright() as p:
  b=p.chromium.launch(channel='chrome',headless=True)
  try:
@@ -43,6 +43,21 @@ with sync_playwright() as p:
      for j in range(4):pg.fill('#q'+str(j),str(j+25))
      pg.locator('form button').click()
      assert pg.locator('tbody tr').count()==2
+     assert not pg.locator('#autoQuota').is_checked()
+     pg.locator('#autoQuota').check()
+     assert pg.get_by_text('申请辅助功能权限').count()==1
+     pg.fill('#q0','19')
+     pg.evaluate("()=>receive({...D,profile:'other'},C)")
+     assert pg.locator('#q0').input_value()=='' and pg.evaluate('balances().length')==0
+     assert pg.locator('tbody tr').count()==0 and pg.evaluate('S.length')==len(d['s'])
+     pg.evaluate("p=>receive({...D,profile:p},C)",d['profile'])
+     assert pg.evaluate('balances()')==[25,26,27,28]
+     pg.evaluate("()=>{let q=C.history.at(-1);q.expiry=[now()-1,now()+120,now()-1,now()-1];render()}")
+     assert pg.evaluate('balances()')==[None,26,None,None]
+     pg.evaluate("()=>receive({...D,profile:null},{history:[{t:now(),v:[11,12,13,14]}]})")
+     assert pg.locator('#snapshot').count()==0 and pg.locator('summary').count()==1
+     assert pg.evaluate('balances().length')==0
+     print('quota page switch, form discard, permission, expiry, legacy PASS')
    cod=scan('Codex')
   for data,width,height in [(d,148,26),(d,220,380),(cod,302,440),(d,210,370),(cod,210,370),(d,154,34),(cod,154,34),(d,220,84),(cod,222,84),(cod,1020,710)]:
    pg.goto('about:blank')
@@ -62,6 +77,12 @@ with sync_playwright() as p:
      assert pg.evaluate('sent.a')=='detail'
     if height>120:
      assert pg.locator('.rings svg').count()==(2 if platform=='Codex' else 4)
+     if platform=='AGY':
+      pg.evaluate("()=>receive(D,{history:[{profile:D.profile,v:[1,3,55,77],t:now()}]})")
+      assert pg.locator('.rings+button.warn').count()==1
+      pg.evaluate("()=>receive({...D,profile:'other'},C)")
+      assert pg.locator('.rings+button.warn').count()==0
+      pg.evaluate('([a,b])=>receive(a,b)',[data,c])
      if width in (220,302):
       box=pg.locator('main').bounding_box()
       print('card',platform,box)

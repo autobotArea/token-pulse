@@ -81,7 +81,7 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
         discover()
     }
     func filtered(_ c:[String:Any])->[String:Any] {
-        c.filter{[name,"hide","threshold","disabled"].contains($0.key) || (host == .agy && $0.key=="history")}
+        c.filter{[name,"hide","threshold","disabled"].contains($0.key) || (host == .agy && ["history","autoQuota"].contains($0.key))}
     }
     func discover(){pids=Set(NSRunningApplication.runningApplications(withBundleIdentifier:host.bundle).filter{!$0.isHidden && !$0.isTerminated}.map{$0.processIdentifier})}
     func persist(){prefs.set(try? JSONEncoder().encode(geometry),forKey:key)}
@@ -144,15 +144,31 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
         case "fold":
             geometry.folded=panel.frame.height>120;expand = !geometry.folded;persist()
         case "detail":showDetails(msg["tab"] as? Int ?? 0)
-        case "save":if let c=msg["v"] as? [String:Any]{save(c)}
+        case "save":
+            if var c=msg["v"] as? [String:Any]{
+                c["history"]=config["history"]
+                save(c)
+                refresh()
+            }
+        case "snapshot":if let row=msg["v"] as? [String:Any]{saveSnapshot(row)}
+        case "authorize":
+            guard host == .agy,config["autoQuota"] as? Bool==true else{return}
+            _=AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
+            refresh()
         case "reset":reset()
-        case "refresh":refresh()
+        case "refresh":forceSend=true;refresh()
         default:break
         }
     }
     func notifyError(){for i in ready{views[i].evaluateJavaScript("alertLocal('采集失败，请检查本地日志或 Python 3')")}}
     func send(){
-        guard !previous.isEmpty,let cfg=try? JSONSerialization.data(withJSONObject:config) else{return}
+        var visible=config
+        if host == .agy {
+            visible["permission"]=permission
+            let history=config["history"] as? [[String:Any]] ?? []
+            visible["history"]=history.filter{$0["profile"]==nil || $0["profile"] as? String==activeProfile}
+        }
+        guard !previous.isEmpty,let cfg=try? JSONSerialization.data(withJSONObject:visible) else{return}
         for i in ready where i==0 || detail.isVisible {
             var js="receive("+String(decoding:previous,as:UTF8.self)+","+String(decoding:cfg,as:UTF8.self)+");"
             if i==1,let tab=pendingTab{js+="go(\(tab));";pendingTab=nil}
@@ -163,10 +179,48 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
             }
         }
     }
+    private var pendingManual:[String:Any]?
+    private var activeProfile:String?
+    private var permission=false
+    private var forceSend=false
+    private struct Identity:Decodable { let profile:String? }
+    private func applyQuota(_ result:Data, _ sample:QuotaSample?, _ manual:[String:Any]?) {
+        guard host == .agy else{return}
+        let previousProfile=activeProfile
+        activeProfile=(try? JSONDecoder().decode(Identity.self,from:result))?.profile
+        guard let profile=activeProfile,profile==previousProfile else{return}
+        var history=config["history"] as? [[String:Any]] ?? []
+        if let row=manual,row["profile"] as? String==profile {
+            history.append(row)
+        } else if config["autoQuota"] as? Bool==true,let reading=sample,
+                  let row=reading.record(profile:profile,previous:history.last(where:{$0["profile"] as? String==profile})) {
+            history.append(row)
+        } else{return}
+        var updated=config
+        updated["history"]=history
+        save(updated)
+    }
+    private func saveSnapshot(_ row:[String:Any]){
+        guard host == .agy,let profile=activeProfile,profile==row["profile"] as? String,
+              let values=row["v"] as? [Double],values.count==4,values.allSatisfy({(0...100).contains($0)}),
+              let resets=row["reset"] as? [Any],resets.count==2 else{return}
+        let now=Int(Date().timeIntervalSince1970)
+        guard resets.allSatisfy({$0 is NSNull || ($0 as? Int ?? 0)>now}) else{return}
+        pendingManual=["profile":profile,"t":now,"v":values,"reset":resets,"source":"manual"]
+        refresh()
+    }
     func refresh(){
         if busy{return};guard proc.isRunning else{notifyError();return}
         busy=true
+        let manual=pendingManual
+        pendingManual=nil
+        let automatic=host == .agy && config["autoQuota"] as? Bool==true
+        let trusted=automatic && AXIsProcessTrusted()
+        if trusted != permission {permission=trusted;forceSend=true}
+        let front=trusted ? NSWorkspace.shared.frontmostApplication:nil
+        let probe=front?.bundleIdentifier==Host.agy.bundle ? front?.processIdentifier:nil
         DispatchQueue.global(qos:.utility).async{
+            let sample=probe.flatMap{UsagePage.read(pid:$0)}
             try? self.input.fileHandleForWriting.write(contentsOf:Data((self.name+"\n").utf8))
             var d=Data()
             while d.last != 10{let b=self.output.fileHandleForReading.availableData;if b.isEmpty{break};d.append(b)}
@@ -174,7 +228,13 @@ class Widget:NSObject,WKScriptMessageHandler,WKNavigationDelegate,NSWindowDelega
             DispatchQueue.main.async{
                 self.busy=false
                 if result.isEmpty{self.notifyError();return}
-                if self.previous != result || Date().timeIntervalSince(self.lastSent)>60{self.previous=result;self.send();self.lastSent=Date()}
+                let changed=self.previous != result
+                self.previous=result
+                self.applyQuota(result,sample,manual)
+                if changed || self.forceSend || Date().timeIntervalSince(self.lastSent)>60 {
+                    self.send();self.lastSent=Date();self.forceSend=false
+                }
+                if self.pendingManual != nil {self.refresh()}
             }
         }
     }

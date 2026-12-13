@@ -2,10 +2,60 @@
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import unquote,urlparse
-import sys,json,sqlite3,re
+import sys,json,sqlite3,re,os,time,hmac,tempfile
 home=Path.home()
 root=home/'.gemini/antigravity'
 cache={}
+# Derive an opaque local label from UI preferences only. No sign-in files.
+def account_marker(platform):
+    agy=platform=='AGY'
+    file=(home/'Library/Application Support/Antigravity/app_storage.json' if agy
+          else home/'.codex/.codex-global-state.json')
+    try:
+        if file.resolve()!=file or not file.is_file() or file.stat().st_size>16*1024*1024:return None
+        data=json.loads(file.read_bytes())
+        if agy:
+            name=data.get('agy.onboarding.lastLoginUsername')
+            if not isinstance(name,str):return None
+            name=name.strip().strip('"').strip().casefold()
+            return name if re.fullmatch(r'[^@\s]+@[^@\s]+',name) else None
+        owner=data.get('electron-renderer-content-owner')
+        if not isinstance(owner,str) or not re.fullmatch('[0-9a-f]{64}',owner):return None
+        return owner
+    except (ValueError,OSError,AttributeError,RuntimeError):return None
+
+def quota_context(platform):
+    # Persist the log cutoff so an old Codex event cannot reappear after restart.
+    folder=home/'Library/Application Support/Token Pulse'
+    path=folder/(platform+'-quota-state.json')
+    try:
+        if folder.resolve()!=folder or path.is_symlink():return None,None
+        folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+        state=json.loads(path.read_bytes()) if path.exists() else {}
+        salt=state.get('salt') or os.urandom(32).hex()
+        marker=account_marker(platform)
+        tag=hmac.new(bytes.fromhex(salt),marker.encode(),'sha256').hexdigest()[:24] if marker else None
+        changed=tag!=state.get('active')
+        cutoff=int(time.time())+1 if changed else int(state.get('since',0))
+        current={'salt':salt,'active':tag,'since':cutoff}
+        if current!=state:
+            with tempfile.NamedTemporaryFile('w',dir=folder,delete=False) as f:
+                json.dump(current,f)
+            os.replace(f.name,path)
+        return tag,cutoff
+    except (ValueError,TypeError,OSError,AttributeError,RuntimeError):
+        return None,None
+
+def current_limits(limits,profile,since):
+    if not profile or not limits or limits[0]<since or limits[0]>time.time()+1:return None
+    valid=[]
+    for used,minutes,reset in limits[1:]:
+        if not 0<=used<=100:continue
+        if reset is not None and type(reset) not in (int,float):continue
+        expiry=min(reset or float('inf'),limits[0]+60*minutes)
+        if expiry>time.time():valid.append([used,minutes,expiry])
+    return [limits[0]]+valid if valid else None
+
 def metadata():
     ans={}
     db=root/'conversation_summaries.db'
@@ -83,7 +133,9 @@ def scan(platform):
         except OSError:errors+=1
     for path in list(cache):
         if path not in live:del cache[path]
-    return dict(s=sorted(out,key=lambda a:a['rows'][-1][0],reverse=True),errors=errors,q=quota,platform=platform)
+    profile,since=quota_context(platform)
+    quota=current_limits(quota,profile,since) if codex else None
+    return dict(profile=profile,s=sorted(out,key=lambda a:a['rows'][-1][0],reverse=True),errors=errors,q=quota,platform=platform)
 if __name__=='__main__':
     bound=sys.argv[1]
     assert bound in ('AGY','Codex')

@@ -36,20 +36,40 @@ const pad=x=>String(x).padStart(2,'0'),day=t=>{let d=new Date(t*1000);return d.g
 const total=r=>r[4]+r[5]+r[6],sum=(a,f=total)=>a.reduce((t,r)=>t+f(r),0),pct=(a,b)=>b?(a*100/b).toFixed(1)+'%':'—'
 function stats(rows){let a=sum(rows,r=>r[4]),b=sum(rows,r=>r[5]),o=sum(rows,r=>r[6]);return {a,b,o,t:a+b+o,rate:pct(b,a+b),count:rows.length}}
 function ring(x){let c=x==null?'#74777d':x<=20?'#ff8276':x<=50?'#ffc563':'#76e7bd';return '<span><svg width="15" height="15" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" stroke="#41444a" stroke-width="2.3" fill="none"/><circle cx="10" cy="10" r="8" stroke="'+c+'" stroke-width="2.3" fill="none" transform="rotate(-90 10 10)" stroke-dasharray="'+(x||0)*.502655+' 51"/></svg>'+(x==null?'—':Math.round(x)+'%')+'</span>'}
+function historyForProfile(){
+ return D.profile?(C.history||[]).filter(q=>q.profile===D.profile):[]
+}
+function balances(){
+ if(!D.profile)return []
+ if(D.platform==='Codex')return [300,10080].map(m=>{
+  let z=D.q?.slice(1).find(z=>z[1]===m)
+  return z&&z[2]>now()?100-z[0]:null
+ })
+ let q=historyForProfile().at(-1)
+ if(!q)return []
+ return q.v.map((v,i)=>{
+  let expires=q.expiry?.[i]||(i%2?q.reset?.[(i-1)/2]:null)
+  return now()<Math.min(expires||Infinity,q.t+(i%2?604800:18000))?v:null
+ })
+}
 function quota(){
- let q=C.history?.at(-1),x=q?.v||[],names=['Gemini','Claude/GPT'],t=q?.t
- if(D.platform==='Codex'){let a=D.q;t=a?.[0];names=['Codex'];x=[300,10080].map(m=>{let z=a?.slice(1).find(z=>z[1]===m);return z&&(!z[2]||z[2]>now())?100-z[0]:null})}
- return '<div class="rings"><small title="本地快照">剩余额度</small><small>5 小时</small><small>周额度</small>'+names.map((name,i)=>'<div>'+name+'</div>'+ring(x[2*i])+ring(x[2*i+1])).join('')+'</div><button class="dim" onclick="openTab(4)">'+(t?'快照 · '+time(t):D.platform==='AGY'?'未采集 · 录入额度':'暂无额度记录')+' ›</button>'
+ let cod=D.platform==='Codex',q=historyForProfile().at(-1),x=balances()
+ let names=cod?['Codex']:['Gemini','Claude/GPT'],t=cod?D.q?.[0]:q?.t
+ let label=!D.profile?'账号待识别':!t?(cod?'待新额度日志':C.autoQuota?'待打开额度页':'待录入额度'):
+   (x.every(v=>v==null)?'已过期':cod?'日志':q.source==='page'?'自动':'快照')+' · '+time(t)
+ return '<div class="rings"><small title="本地快照">剩余额度</small><small>5 小时</small><small>周额度</small>'+names.map((name,i)=>'<div>'+name+'</div>'+ring(x[2*i])+ring(x[2*i+1])).join('')+'</div><button class="dim" onclick="openTab(4)">'+label+' ›</button>'
 }
 function spark(vals,labels=[],color='#76e7bd'){
  let max=Math.max(...vals,1),w=mini?198:800,h=mini?40:142,dx=w/Math.max(1,vals.length-1),y=v=>h-3-v/max*(h-9),path=vals.map((v,i)=>(i?'L':'M')+(i*dx).toFixed(2)+' '+y(v).toFixed(2)).join(' ')
  return '<svg class="spark" viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none"><defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="'+color+'" stop-opacity=".23"/><stop offset="1" stop-color="'+color+'" stop-opacity="0"/></linearGradient></defs>'+[.25,.5,.75,1].map(k=>'<path d="M0 '+(k*h)+'h'+w+'" stroke="#36393f" opacity=".5"/>').join('')+'<path d="'+path+' L'+w+' '+h+' H0Z" fill="url(#fade)"/><path d="'+path+'" stroke="'+color+'" stroke-width="1.6" fill="none" vector-effect="non-scaling-stroke"/>'+vals.map((v,i)=>'<circle cx="'+i*dx+'" cy="'+y(v)+'" r="'+(mini?1:3)+'" fill="'+color+'"><title>'+esc(labels[i]||'')+' · '+n(v)+'</title></circle>').join('')+'</svg>'
 }
 function receive(d,c){
- if(d.failed){alertLocal('本地采集失败');return}
+ if(d.failed){if(D){D.profile=null;D.q=null;qDirty=false;render()}alertLocal('本地采集失败');return}
  if((bound&&d.platform!==bound)||(D&&D.platform!==d.platform)){alertLocal('平台不符，已阻止更新');return}
+ let switched=D&&D.profile!==d.profile
+ if(switched)qDirty=false
  D=d;C=c;S=D.s;alertLocal(D.errors?'有 '+D.errors+' 条记录无法计入':'')
- if(!mini&&(qDirty||document.activeElement.tagName==='INPUT'))return
+ if(!switched&&!mini&&(qDirty||document.activeElement.tagName==='INPUT'))return
  render()
 }
 function save(c){C={...C,...c};host('save',C);render()}
@@ -99,15 +119,34 @@ function filterGroup(i){
  focusModel=[project,k];tab=1;render()
 }
 function quotaPage(){
- let h=C.history||[],last=h.at(-1),cod=D.platform==='Codex'
- let s='<section>'+quota()+'<p>'+(cod?'来自 Codex 本地计量日志。未返回或已过期的额度显示为 —。':'手动快照 · 在 AGY 设置 → Models & Usage 中查看 Remaining。记录后更新小窗。')+'</p></section>'
- if(cod)return s+(D.q?'<p>'+D.q.slice(1).map(z=>(z[1]===300?'5 小时':'周额度')+' · '+(z[2]?time(z[2])+' 重置':'重置时间未知')).join('　')+'</p>':'')
- return s+'<section><h3>更新剩余额度（%）</h3><form id="snapshot" oninput="qDirty=true" onsubmit="record(event)"><div class="two">'+['Gemini','Claude / GPT'].map((m,i)=>'<div><p>'+m+'</p>'+['5 小时','周额度'].map((k,j)=>'<label>'+k+'<input required type="number" min="0" max="100" step="0.1" placeholder="%" id="q'+(i*2+j)+'"></label>').join('')+'<label>周重置<input style="width:200px" type="datetime-local" id="reset'+i+'"></label></div>').join('')+'</div><button class="accent">保存本机快照</button></form></section><section><h3>额度变化 · '+h.length+' 次记录</h3>'+[0,1].map(i=>{
- let k=2*i+1,v=last?.v[k],reset=last?.reset?.[i],a=h.at(-2),dt=last?.t-a?.t,rate=dt>=1800&&a.v[k]>v&&a.reset?.[i]===reset&&reset>last.t?(a.v[k]-v)*86400/dt:null
- return '<p>'+(i?'Claude / GPT':'Gemini')+' 周剩余 '+(v==null?'—':v+'%')+'　'+(reset>now()?'重置 '+time(reset)+' · 每日建议 ≤ '+Math.min(v,v*86400/(reset-now())).toFixed(1)+' 个百分点':'')+(rate?' · 日降 '+rate.toFixed(1)+' 点 · 预计'+(last.t+v*86400/rate<reset?'耗尽 '+time(last.t+v*86400/rate):'可用至重置'):'')+'</p>'+(h.length>=2?spark(h.map(b=>b.v[k]),h.map(b=>time(b.t)),i?'#f2c470':'#70dbbb'):'')
- }).join('')+'<small>按记录顺序绘制。预测需要同一重置时间、相隔至少 30 分钟且额度下降的两次记录。</small>'+table(['采样时间','Gemini 5h','周','Claude/GPT 5h','周'],h.slice().reverse().map(a=>[null,time(a.t),...a.v.map(x=>x+'%')]))+'</section>'
+ let h=historyForProfile(),last=h.at(-1),cod=D.platform==='Codex',v=balances()
+ let tag=D.profile?'本地账号 · '+esc(D.profile.slice(0,6).toUpperCase()):'账号待识别'
+ let s='<section><div class="pair"><h3>'+tag+'</h3><button onclick="host(\'refresh\');this.textContent=\'正在检查…\'">重新检查本地数据</button></div>'+quota()+
+  '<p>Token 按本机累计，额度按账号显示。'+(!D.profile?'当前没有可靠的账号标记，已暂停显示额度。':'')+'</p>'
+ if(cod)return s+'<small>每 4 秒检查本地日志。首次识别、切换账号后等下一条额度记录。过期或缺失的窗口显示 —。</small>'+(D.q?'<p>'+D.q.slice(1).map(z=>(z[1]===300?'5 小时':'周额度')+' · '+time(z[2])+' 到期').join('　')+'</p>':'')+'</section>'
+ s+='<label><input id="autoQuota" type="checkbox" '+(C.autoQuota?'checked':'')+' onchange="save({autoQuota:this.checked})">自动读取 AGY 额度</label>'+
+  '<small>仅在 AGY 位于前台，且 Settings → Models → Models &amp; Usage 的两组 Remaining 都可见时读取。不点击刷新，不联网。</small>'+
+  (C.autoQuota?(C.permission?'<p class="mint">已允许辅助功能 · 打开额度页后停留约 4 秒</p>':'<p>需允许 Token Pulse 使用 macOS 辅助功能。未授权时仍可手动录入。</p><button onclick="host(\'authorize\')">申请辅助功能权限</button>'):'')+'</section>'
+ let legacy=(C.history||[]).filter(q=>!q.profile)
+ const rows=a=>table(['采样时间','Gemini 5h','周','Claude/GPT 5h','周'],a.slice().reverse().map(q=>[null,time(q.t),...q.v.map(x=>esc(x)+'%')]))
+ if(legacy.length)s+='<details><summary>未标记账号的旧快照 · '+legacy.length+' 条，仅供查阅</summary>'+rows(legacy)+'</details>'
+ if(!D.profile)return s
+ s+='<section><h3>手动记录剩余额度（%）</h3><form id="snapshot" oninput="qDirty=true" onsubmit="record(event)"><div class="two">'+['Gemini','Claude / GPT'].map((m,i)=>'<div><p>'+m+'</p>'+['5 小时','周额度'].map((k,j)=>'<label>'+k+'<input required type="number" min="0" max="100" step="0.1" placeholder="%" id="q'+(i*2+j)+'"></label>').join('')+'<label>周重置<input style="width:200px" type="datetime-local" id="reset'+i+'"></label></div>').join('')+'</div><button class="accent">保存当前账号快照</button></form></section>'
+ return s+'<section><h3>额度变化 · '+h.length+' 次记录</h3>'+[0,1].map(i=>{
+  let k=2*i+1,value=v[k],reset=last?.reset?.[i],a=h.at(-2),dt=last?.t-a?.t
+  let rate=value!=null&&dt>=1800&&a.v[k]>value&&Math.abs(a.reset?.[i]-reset)<120&&reset>now()?(a.v[k]-value)*86400/dt:null
+  return '<p>'+(i?'Claude / GPT':'Gemini')+' 周剩余 '+(value==null?'—':value+'%')+(value!=null&&reset>now()?'　预计重置 '+time(reset)+' · 每日建议 ≤ '+Math.min(value,value*86400/(reset-now())).toFixed(1)+' 个百分点':'')+(rate?' · 日降 '+rate.toFixed(1)+' 点 · 预计'+(last.t+value*86400/rate<reset?'耗尽 '+time(last.t+value*86400/rate):'可用至重置'):'')+'</p>'+(h.length>=2?spark(h.map(b=>b.v[k]),h.map(b=>time(b.t)),i?'#f2c470':'#70dbbb'):'')
+ }).join('')+'<small>预测仅用本账号同一重置周期、间隔至少 30 分钟且额度下降的两次记录。</small>'+rows(h)+'</section>'
 }
-function record(e){e.preventDefault();qDirty=false;save({history:[...(C.history||[]),{t:now(),v:[0,1,2,3].map(i=>+$('#q'+i).value),reset:[0,1].map(i=>Date.parse($('#reset'+i).value)/1000||null)}]})}
+function record(e){
+ e.preventDefault()
+ let reset=[0,1].map(i=>Date.parse($('#reset'+i).value)/1000||null)
+ if(reset.some(t=>t&&t<=now())){alertLocal('请选择未来的周重置时间');return}
+ let row={profile:D.profile,t:now(),source:'manual',v:[0,1,2,3].map(i=>+$('#q'+i).value),reset}
+ qDirty=false
+ if(window.webkit?.messageHandlers?.host)host('snapshot',row)
+ else save({history:[...(C.history||[]),row]})
+}
 function insights(rows){
  let a=stats(rows),hours=Array(24).fill(0),by=grouped(rows,r=>r[8]),top=sum(by.slice(0,5),g=>g[2].t)
  for(let r of rows)hours[new Date(r[0]*1000).getHours()]+=total(r)
@@ -123,7 +162,7 @@ function render(){
  if(mini&&innerHeight<50){
   main.innerHTML='<button class="chip" onclick="host(&quot;fold&quot;)" title="最近活跃或已锁定会话 · 展开"><span>∿ '+D.platform+'</span><b>'+n(stats(current()?.rows||[]).t)+'</b> ＋</button>';return
  }
- if(mini){compact(all);if(C.hide){$('.items').nextElementSibling.style.display='none';$('.items').style.display='none'}if(D.platform==='AGY'?C.history?.at(-1)?.v.some(x=>x<=(C.threshold??20)):D.q?.slice(1).some(z=>(!z[2]||z[2]>now())&&100-z[0]<=(C.threshold??20))){let el=$('.rings+button');el.classList.add('warn');el.textContent='低额度 · '+el.textContent}return}
+ if(mini){compact(all);if(C.hide){$('.items').nextElementSibling.style.display='none';$('.items').style.display='none'}if(balances().some(v=>v!=null&&v<=(C.threshold??20))){let el=$('.rings+button');el.classList.add('warn');el.textContent='低额度 · '+el.textContent}return}
  let first=all.reduce((m,r)=>Math.min(m,r[0]),now()),mid=s=>Date.parse(s+'T00:00:00')/1000
  let from=range==='all'?mid(day(first)):range==='custom'?mid(start||day(first)):mid(day(now()))-(+range-1)*86400,to=range==='custom'?mid(end||day(now()))+86400:mid(day(now()))+86400
  let rows=all.filter(r=>r[0]>=from&&r[0]<to)
@@ -131,5 +170,11 @@ function render(){
  shown=rows
  main.innerHTML='<header><div class="row">'+logo+('<span class="tag">'+D.platform+'</span>')+'</div><div class="row">'+([0,1,2,3,5].includes(tab)?(range==='custom'?'<input type="date" value="'+start+'" onchange="start=this.value;render()"> 至 <input type="date" value="'+end+'" onchange="end=this.value;render()">':'')+'<select onchange="range=this.value;render()">'+options({'1':'今日','7':'近 7 天','30':'近 30 天',all:'全部历史',custom:'自定义'},range)+'</select>':'')+'</div></header><nav>'+tabs.map((k,i)=>'<button class="'+(i===tab?'on':'')+'" onclick="go('+i+')">'+k+'</button>').join('')+'</nav>'+(focusModel?'<button onclick="go(1)">清除筛选 ×</button>':'')+(tab===0?overview(rows,all,from,to):tab===1?sessions(rows):tab<=3?groups(rows):tab===4?quotaPage():tab===5?insights(rows):settings())+'<footer>本机只读　·　'+S.length+' 个会话　·　'+all.length+' 条计量记录　·　含缓存读取　·　'+(all.length?day(first)+' 起':'无数据')+'</footer>'
 }
+let lastBalance=''
+setInterval(()=>{
+ if(!D||(!mini&&tab!==4)||qDirty)return
+ const key=JSON.stringify(balances())
+ if(lastBalance!==key){if(lastBalance)render();lastBalance=key}
+},4000)
 host('ready')
 </script></body></html>

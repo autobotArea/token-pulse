@@ -2,6 +2,21 @@ import Cocoa
 
 @main struct LayoutTests {
     static func main() throws {
+        let lines=["Gemini Models","Weekly Limit Remaining will fully refresh in 1 day, 4 hours. 28%",
+                   "Five Hour Limit Remaining will fully refresh in 25 minutes. 71%",
+                   "Claude and GPT models","Five Hour Limit Remaining 100%","Weekly Limit Remaining 0%"]
+        let sample=QuotaSample.parse(lines,now:100)!
+        precondition(QuotaSample.parse(lines.flatMap{$0.components(separatedBy:" ")},now:100)?.values==sample.values)
+        precondition(sample.values==[71,28,100,0] && sample.expiry==[1600,100900,nil,nil])
+        precondition(QuotaSample.parse(Array(lines.dropLast()),now:100)==nil)
+        precondition(QuotaSample.parse(lines+[lines[1]],now:100)==nil)
+        precondition(QuotaSample.parse(lines.map{$0.replacingOccurrences(of:"71%",with:"101%")},now:100)==nil)
+        precondition(QuotaSample.parse(lines.map{$0.replacingOccurrences(of:"Remaining",with:"Used")},now:100)==nil)
+        let snap=sample.record(profile:"one",previous:nil)!
+        let roundTrip=try JSONSerialization.jsonObject(with:JSONSerialization.data(withJSONObject:snap)) as! [String:Any]
+        precondition(sample.record(profile:"one",previous:roundTrip)==nil)
+        precondition(sample.record(profile:"two",previous:roundTrip) != nil)
+        print("PASS AGY usage labels, resets, invalid/partial pages, duplicate suppression and account isolation")
         let ag=Geometry(.agy),cx=Geometry(.codex)
         let ids:Set<Int>=[30,40]
         func entry(_ id:Int,_ x:CGFloat,_ y:CGFloat,_ w:CGFloat,_ h:CGFloat)->WindowEntry{
